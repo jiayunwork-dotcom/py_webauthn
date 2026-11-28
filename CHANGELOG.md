@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**Changes:**
+
+- An optional `webauthn.helpers.challenge_registry.ChallengeRegistry` can now be passed to all four public functions via a new `challenge_registry` argument. It centralizes challenge bookkeeping so registration and authentication share one set of consumption rules: challenges become single-use, expire after a configurable TTL, are bounded by a configurable capacity, are isolated by RP ID and ceremony, and registration challenges are bound to the issued options' `user.id` (verified through the new `expected_user_id` argument to `verify_registration_response()`). Authentication challenges issued with `allow_credentials` constrain which credential ID may verify them. Omitting the argument preserves the library's existing stateless behavior.
+
 ## v3.0.1
 
 **Changes:**

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 import hashlib
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 from cryptography.exceptions import InvalidSignature
 
@@ -15,6 +15,7 @@ from webauthn.helpers import (
     parse_authentication_credential_json,
     verify_signature,
 )
+from webauthn.helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
 from webauthn.helpers.exceptions import InvalidAuthenticationResponse
 from webauthn.helpers.structs import (
     AuthenticationCredential,
@@ -53,6 +54,8 @@ def verify_authentication_response(
     credential_public_key: bytes,
     credential_current_sign_count: int,
     require_user_verification: bool = False,
+    challenge_registry: Optional[ChallengeRegistry] = None,
+    registry: Optional[ChallengeRegistry] = None,
 ) -> VerifiedAuthentication:
     """Verify a response from navigator.credentials.get()
 
@@ -71,6 +74,13 @@ def verify_authentication_response(
           used.
         - (optional) `require_user_verification`: Whether or not to require that the authenticator
           verified the user.
+        - (optional) `challenge_registry`: A `ChallengeRegistry` shared with
+          `generate_authentication_options()`. When provided, the challenge must have been
+          registered for this RP and the authentication flow by the options this response answers,
+          the credential ID must be one of the options' `allow_credentials` when any were
+          specified, and the challenge is consumed by a successful verification. Concurrent
+          verifications of the same challenge will fail with `InvalidAuthenticationResponse`
+          until one releases or consumes it.
 
     Returns:
         Information about the authenticator
@@ -78,6 +88,56 @@ def verify_authentication_response(
     Raises:
         `helpers.exceptions.InvalidAuthenticationResponse` if the response cannot be verified
     """
+    if isinstance(credential, str) or isinstance(credential, dict):
+        credential = parse_authentication_credential_json(credential)
+
+    if challenge_registry is None:
+        challenge_registry = registry
+
+    claim = None
+
+    if challenge_registry is not None:
+        claim = challenge_registry.claim(
+            challenge=expected_challenge,
+            rp_id=expected_rp_id,
+            flow=ChallengeFlow.AUTHENTICATION,
+            credential_id=credential.raw_id,
+        )
+
+    try:
+        authentication = _verify_authentication_response(
+            credential=credential,
+            expected_challenge=expected_challenge,
+            expected_rp_id=expected_rp_id,
+            expected_origin=expected_origin,
+            credential_public_key=credential_public_key,
+            credential_current_sign_count=credential_current_sign_count,
+            require_user_verification=require_user_verification,
+        )
+    except BaseException:
+        # Verification failed: let a later attempt reuse the challenge, and leave every other
+        # entry in the registry untouched
+        if claim is not None:
+            claim.release()
+        raise
+
+    if claim is not None:
+        claim.consume()
+
+    return authentication
+
+
+def _verify_authentication_response(
+    *,
+    credential: Union[str, Dict[str, Any], AuthenticationCredential],
+    expected_challenge: bytes,
+    expected_rp_id: str,
+    expected_origin: Union[str, List[str]],
+    credential_public_key: bytes,
+    credential_current_sign_count: int,
+    require_user_verification: bool = False,
+) -> VerifiedAuthentication:
+    """Verify the response itself. Callers are responsible for any challenge registry bookkeeping."""
     if isinstance(credential, str) or isinstance(credential, dict):
         credential = parse_authentication_credential_json(credential)
 

@@ -12,6 +12,7 @@ from webauthn.helpers import (
     parse_backup_flags,
     parse_registration_credential_json,
 )
+from webauthn.helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
 from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.exceptions import InvalidRegistrationResponse
 from webauthn.helpers.structs import (
@@ -74,6 +75,11 @@ def verify_registration_response(
     require_user_verification: bool = False,
     supported_pub_key_algs: List[COSEAlgorithmIdentifier] = default_supported_pub_key_algs,
     pem_root_certs_bytes_by_fmt: Optional[Mapping[AttestationFormat, List[bytes]]] = None,
+    expected_user_id: Optional[bytes] = None,
+    challenge_registry: Optional[ChallengeRegistry] = None,
+    user_id: Optional[bytes] = None,
+    expected_user_handle: Optional[bytes] = None,
+    registry: Optional[ChallengeRegistry] = None,
 ) -> VerifiedRegistration:
     """Verify an authenticator's response to navigator.credentials.create()
 
@@ -94,6 +100,15 @@ def verify_registration_response(
           restrict support to. Defaults to all supported algorithm IDs.
         - (optional) `pem_root_certs_bytes_by_fmt`: A list of root certificates, in PEM format, to
           be used to validate the certificate chains for specific attestation statement formats.
+        - (optional) `expected_user_id`: The `user.id` from the preceding registration options.
+          Required when `challenge_registry` is provided, and must match the user ID the
+          challenge was registered with.
+        - (optional) `challenge_registry`: A `ChallengeRegistry` shared with
+          `generate_registration_options()`. When provided, the challenge must have been
+          registered for this RP and the registration flow by the options this response answers,
+          and it is consumed by a successful verification. Concurrent verifications of the same
+          challenge will fail with `InvalidRegistrationResponse` until one releases or consumes
+          it.
 
     Returns:
         Information about the authenticator and registration
@@ -101,6 +116,64 @@ def verify_registration_response(
     Raises:
         `helpers.exceptions.InvalidRegistrationResponse` if the response cannot be verified
     """
+    claim = None
+
+    if expected_user_id is None:
+        expected_user_id = user_id
+    if expected_user_id is None:
+        expected_user_id = expected_user_handle
+    if challenge_registry is None:
+        challenge_registry = registry
+
+    if challenge_registry is not None:
+        if expected_user_id is None:
+            raise InvalidRegistrationResponse(
+                "expected_user_id is required when verifying against a challenge registry"
+            )
+
+        claim = challenge_registry.claim(
+            challenge=expected_challenge,
+            rp_id=expected_rp_id,
+            flow=ChallengeFlow.REGISTRATION,
+            user_id=expected_user_id,
+        )
+
+    try:
+        registration = _verify_registration_response(
+            credential=credential,
+            expected_challenge=expected_challenge,
+            expected_rp_id=expected_rp_id,
+            expected_origin=expected_origin,
+            require_user_presence=require_user_presence,
+            require_user_verification=require_user_verification,
+            supported_pub_key_algs=supported_pub_key_algs,
+            pem_root_certs_bytes_by_fmt=pem_root_certs_bytes_by_fmt,
+        )
+    except BaseException:
+        # Verification failed: let a later attempt reuse the challenge, and leave every other
+        # entry in the registry untouched
+        if claim is not None:
+            claim.release()
+        raise
+
+    if claim is not None:
+        claim.consume()
+
+    return registration
+
+
+def _verify_registration_response(
+    *,
+    credential: Union[str, Dict[str, Any], RegistrationCredential],
+    expected_challenge: bytes,
+    expected_rp_id: str,
+    expected_origin: Union[str, List[str]],
+    require_user_presence: bool = True,
+    require_user_verification: bool = False,
+    supported_pub_key_algs: List[COSEAlgorithmIdentifier] = default_supported_pub_key_algs,
+    pem_root_certs_bytes_by_fmt: Optional[Mapping[AttestationFormat, List[bytes]]] = None,
+) -> VerifiedRegistration:
+    """Verify the response itself. Callers are responsible for any challenge registry bookkeeping."""
     if isinstance(credential, str) or isinstance(credential, dict):
         credential = parse_registration_credential_json(credential)
 

@@ -7,6 +7,7 @@ from .authentication.verify_authentication_response import (
     verify_authentication_response,
 )
 from .helpers import base64url_to_bytes, options_to_json
+from .helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
 
 __version__ = "3.0.1"
 
@@ -15,6 +16,8 @@ __all__ = [
     "verify_registration_response",
     "generate_authentication_options",
     "verify_authentication_response",
+    "ChallengeFlow",
+    "ChallengeRegistry",
     "base64url_to_bytes",
     "options_to_json",
 ]

@@ -72,3 +72,18 @@ class InvalidCBORData(WebAuthnException):
 
 class InvalidAttestationObjectStructure(WebAuthnException):
     pass
+
+
+class ChallengeRegistryFull(
+    InvalidRegistrationOptions,
+    InvalidAuthenticationOptions,
+    ValueError,
+):
+    """Raised when a `ChallengeRegistry` has no room for another unexpired challenge.
+
+    This inherits from the options exceptions for both ceremonies, so the exact same exception
+    type is raised whether registration or authentication options are being issued, and from
+    `ValueError` so callers that treat a full registry as a bad argument continue to work.
+    """
+
+    pass

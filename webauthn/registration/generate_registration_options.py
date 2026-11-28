@@ -1,6 +1,7 @@
 from typing import List, Optional
 
 from webauthn.helpers import generate_challenge, generate_user_handle
+from webauthn.helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
 from webauthn.helpers.cose import COSEAlgorithmIdentifier
 from webauthn.helpers.structs import (
     AttestationConveyancePreference,
@@ -46,6 +47,8 @@ def generate_registration_options(
     exclude_credentials: Optional[List[PublicKeyCredentialDescriptor]] = None,
     supported_pub_key_algs: Optional[List[COSEAlgorithmIdentifier]] = None,
     hints: Optional[List[PublicKeyCredentialHint]] = None,
+    challenge_registry: Optional[ChallengeRegistry] = None,
+    registry: Optional[ChallengeRegistry] = None,
 ) -> PublicKeyCredentialCreationOptions:
     """Generate options for registering a credential via navigator.credentials.create()
 
@@ -61,6 +64,8 @@ def generate_registration_options(
         (optional) `authenticator_selection`: Require certain characteristics about an authenticator, like attachment, support for resident keys, user verification, etc...
         (optional) `exclude_credentials`: A list of credentials the user has previously registered so that they cannot re-register them.
         (optional) `supported_pub_key_algs`: A list of public key algorithm IDs the RP chooses to restrict support to. Defaults to all supported algorithm IDs.
+        (optional) `hints`: Suggestions to the browser about the type of authenticator the user should try and register.
+        (optional) `challenge_registry`: A `webauthn.helpers.challenge_registry.ChallengeRegistry` to register the challenge in. When provided, the challenge must later be verified through the same registry, which will bind it to this RP, to the registration flow, and to the `user.id` above. See `verify_registration_response()`'s `expected_user_id` argument.
 
     Returns:
         Registration options ready for the browser. Consider using `helpers.options_to_json()` in this library to quickly convert the options to JSON.
@@ -97,6 +102,21 @@ def generate_registration_options(
 
     if not exclude_credentials:
         exclude_credentials = []
+
+    ########
+    # Register the challenge, if a registry was provided
+    ########
+
+    if challenge_registry is None:
+        challenge_registry = registry
+
+    if challenge_registry is not None:
+        challenge_registry.register(
+            challenge,
+            rp_id=rp_id,
+            flow=ChallengeFlow.REGISTRATION,
+            user_id=user_id,
+        )
 
     ########
     # Generate the actual options
