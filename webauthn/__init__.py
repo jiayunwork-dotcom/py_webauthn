@@ -8,6 +8,12 @@ from .authentication.verify_authentication_response import (
 )
 from .helpers import base64url_to_bytes, options_to_json
 from .helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
+from .helpers.credential_store import (
+    CredentialAuthentication,
+    CredentialRegistration,
+    CredentialStore,
+    StoredCredential,
+)
 
 __version__ = "3.0.1"
 
@@ -18,6 +24,10 @@ __all__ = [
     "verify_authentication_response",
     "ChallengeFlow",
     "ChallengeRegistry",
+    "CredentialAuthentication",
+    "CredentialRegistration",
+    "CredentialStore",
+    "StoredCredential",
     "base64url_to_bytes",
     "options_to_json",
 ]

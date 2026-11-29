@@ -77,6 +77,67 @@ When a registry is supplied, issuing options registers the final challenge in it
 
 Passing `challenge_registry=None` (the default) keeps the stateless behavior described above, so existing integrations are unaffected.
 
+### Credential store
+
+When a security key is lost, the credential it holds has to be revoked, and any authentication still in flight for that credential must stop working even if the browser is holding options that were issued before the revocation. To make this straightforward the library ships an optional, thread-safe, in-process `webauthn.CredentialStore` that registration, authentication option generation, and authentication verification all observe as one shared view of credential state.
+
+```python
+from webauthn import (
+    CredentialStore,
+    generate_authentication_options,
+    verify_authentication_response,
+    verify_registration_response,
+)
+
+# One store per process is enough; it is safe to share across threads
+store = CredentialStore()
+
+# Registration: pass the user ID alongside the response. The credential is stored only after
+# the attestation verifies, keyed by (rp_id, credential ID) together with the user ID, the
+# public key, and the attestation's initial signature counter
+verify_registration_response(
+    credential=credential,
+    expected_challenge=challenge,
+    expected_rp_id="example.com",
+    expected_origin="https://example.com",
+    expected_user_id=user_id,
+    credential_store=store,
+)
+
+# Authentication options: pass the user ID and the allow list is derived from the user's
+# still-active credentials for this RP
+options = generate_authentication_options(
+    rp_id="example.com",
+    user_id=user_id,
+    credential_store=store,
+)
+
+# Authentication: the verifier looks up the active credential's public key and counter itself
+verify_authentication_response(
+    credential=credential,
+    expected_challenge=options.challenge,
+    expected_rp_id="example.com",
+    expected_origin="https://example.com",
+    expected_user_id=user_id,
+    credential_store=store,
+)
+
+# Revocation takes effect immediately, including for authentications already in flight
+store.revoke("example.com", credential_id)
+```
+
+The store provides the following guarantees:
+
+- **One registration per `(rp_id, credential ID)` pair.** A pair can only ever be registered once; attempting it again raises `CredentialAlreadyRegistered`, and this stays true after the credential has been revoked.
+- **Options reflect live state.** `generate_authentication_options()` requires `user_id` and lists only that user's active credentials for the RP. An explicit `allow_credentials` argument narrows the list further; if filtering leaves nothing, issuance is refused with `NoUsableCredentials` and no challenge is registered or issued.
+- **Stored keys and counters are authoritative during verification.** A non-empty `userHandle` in the response must match `expected_user_id`. Signature verification uses the stored public key, and the counter check uses the stored sign count: a zero response count against a zero stored count is accepted (an authenticator without a counter), otherwise the response count must be strictly greater. The new count is written only on success, so a credential can complete at most one authentication with any given positive count, regardless of challenge.
+- **Revocation beats in-flight authentication.** `revoke()` takes effect immediately. An authentication whose signature verification already started fails when it commits, raising `CredentialRevoked`, and its counter is not updated. Only the credential being verified is ever locked, so other credentials can be verified concurrently without waiting.
+- **Atomic with the challenge registry.** When a `ChallengeRegistry` is also supplied, a successful ceremony commits the credential state and consumes the challenge together; a failed ceremony does neither, and the registry's normal expiry rules still apply.
+
+Callers that manage credentials themselves can drive the same two-phase protocol directly with `store.begin_registration()` / `commit_registration()` / `abort_registration()` and `store.begin_authentication()` / `commit_authentication()` / `abort_authentication()`, and inspect state with `store.get()`, `store.list_credentials()`, `store.is_active()`, and `store.is_revoked()`. See **examples/credential_store.py** for a runnable demonstration, including revocation racing an in-flight authentication across threads.
+
+Passing `credential_store=None` (the default) keeps the stateless behavior described above, so existing integrations are unaffected.
+
 ### Registration
 
 See **examples/registration.py** for practical examples of using `generate_registration_options()` and `verify_registration_response()`.

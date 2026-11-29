@@ -3,6 +3,12 @@ from .base64url_to_bytes import base64url_to_bytes
 from .bytes_to_base64url import bytes_to_base64url
 from .byteslike_to_bytes import byteslike_to_bytes
 from .challenge_registry import ChallengeFlow, ChallengeRegistry
+from .credential_store import (
+    CredentialAuthentication,
+    CredentialRegistration,
+    CredentialStore,
+    StoredCredential,
+)
 from .decode_credential_public_key import decode_credential_public_key
 from .decoded_public_key_to_cryptography import decoded_public_key_to_cryptography
 from .encode_cbor import encode_cbor
@@ -31,6 +37,10 @@ __all__ = [
     "byteslike_to_bytes",
     "ChallengeFlow",
     "ChallengeRegistry",
+    "CredentialAuthentication",
+    "CredentialRegistration",
+    "CredentialStore",
+    "StoredCredential",
     "decode_credential_public_key",
     "decoded_public_key_to_cryptography",
     "encode_cbor",

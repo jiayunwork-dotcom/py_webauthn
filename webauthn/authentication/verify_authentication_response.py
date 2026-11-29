@@ -16,6 +16,7 @@ from webauthn.helpers import (
     verify_signature,
 )
 from webauthn.helpers.challenge_registry import ChallengeFlow, ChallengeRegistry
+from webauthn.helpers.credential_store import CredentialAuthentication, CredentialStore
 from webauthn.helpers.exceptions import InvalidAuthenticationResponse
 from webauthn.helpers.structs import (
     AuthenticationCredential,
@@ -51,11 +52,14 @@ def verify_authentication_response(
     expected_challenge: bytes,
     expected_rp_id: str,
     expected_origin: Union[str, List[str]],
-    credential_public_key: bytes,
-    credential_current_sign_count: int,
+    credential_public_key: Optional[bytes] = None,
+    credential_current_sign_count: Optional[int] = None,
     require_user_verification: bool = False,
     challenge_registry: Optional[ChallengeRegistry] = None,
     registry: Optional[ChallengeRegistry] = None,
+    credential_store: Optional[CredentialStore] = None,
+    expected_user_id: Optional[bytes] = None,
+    user_id: Optional[bytes] = None,
 ) -> VerifiedAuthentication:
     """Verify a response from navigator.credentials.get()
 
@@ -69,9 +73,11 @@ def verify_authentication_response(
         - `expected_origin`: The domain, with HTTP protocol (e.g. "https://domain.here"), on which
           the authentication ceremony should have occurred.
         - `credential_public_key`: The public key for the credential's ID as provided in a
-          preceding authenticator registration ceremony.
+          preceding authenticator registration ceremony. Required unless `credential_store` is
+          provided, in which case the store's copy of the active credential's public key is used.
         - `credential_current_sign_count`: The current known number of times the authenticator was
-          used.
+          used. Required unless `credential_store` is provided, in which case the counter stored
+          for the active credential is authoritative.
         - (optional) `require_user_verification`: Whether or not to require that the authenticator
           verified the user.
         - (optional) `challenge_registry`: A `ChallengeRegistry` shared with
@@ -81,6 +87,18 @@ def verify_authentication_response(
           specified, and the challenge is consumed by a successful verification. Concurrent
           verifications of the same challenge will fail with `InvalidAuthenticationResponse`
           until one releases or consumes it.
+        - (optional) `credential_store`: A `CredentialStore` shared with the other ceremonies.
+          When provided, `expected_user_id` is required, a non-empty `userHandle` in the response
+          must match it, and signature verification uses the public key of the user's active
+          stored credential. The stored signature counter is authoritative: a zero response count
+          against a zero stored count is accepted, otherwise the response count must be strictly
+          greater than what the store held when this authentication became active. The new count
+          is written only after success, so the same credential can complete at most one
+          authentication with any given positive count, regardless of challenge. A revocation that
+          lands before this call commits fails the ceremony even when options were issued or
+          signature verification had already started. When a `challenge_registry` is also
+          provided the counter write and the challenge consumption commit together, and a failure
+          performs neither.
 
     Returns:
         Information about the authenticator
@@ -93,8 +111,34 @@ def verify_authentication_response(
 
     if challenge_registry is None:
         challenge_registry = registry
+    if expected_user_id is None:
+        expected_user_id = user_id
+
+    if credential_store is None and (
+        credential_public_key is None or credential_current_sign_count is None
+    ):
+        raise InvalidAuthenticationResponse(
+            "credential_public_key and credential_current_sign_count are required unless a "
+            "credential_store is provided"
+        )
+
+    if credential_store is not None and expected_user_id is None:
+        raise InvalidAuthenticationResponse(
+            "expected_user_id is required when verifying against a credential store"
+        )
 
     claim = None
+    store_authentication: Optional[CredentialAuthentication] = None
+    store = credential_store
+
+    if store is not None:
+        # A non-empty userHandle must identify the user this verification is bound to
+        if credential.response.user_handle is not None:
+            assert expected_user_id is not None
+            if bytes(credential.response.user_handle) != bytes(expected_user_id):
+                raise InvalidAuthenticationResponse(
+                    "Response userHandle did not match expected_user_id"
+                )
 
     if challenge_registry is not None:
         claim = challenge_registry.claim(
@@ -102,6 +146,30 @@ def verify_authentication_response(
             rp_id=expected_rp_id,
             flow=ChallengeFlow.AUTHENTICATION,
             credential_id=credential.raw_id,
+        )
+
+    if store is not None:
+        assert expected_user_id is not None
+        try:
+            store_authentication = store.begin_authentication(
+                rp_id=expected_rp_id,
+                credential_id=credential.raw_id,
+                user_id=expected_user_id,
+            )
+        except BaseException:
+            if claim is not None:
+                claim.release()
+            raise
+
+        # The stored credential is authoritative for its public key and signature counter
+        credential_public_key = store_authentication.credential.credential_public_key
+        credential_current_sign_count = store_authentication.current_sign_count
+
+    # The guard above requires these arguments when no store is supplied; a store fills them in
+    if credential_public_key is None or credential_current_sign_count is None:
+        raise InvalidAuthenticationResponse(
+            "credential_public_key and credential_current_sign_count are required unless a "
+            "credential_store is provided"
         )
 
     try:
@@ -115,14 +183,30 @@ def verify_authentication_response(
             require_user_verification=require_user_verification,
         )
     except BaseException:
-        # Verification failed: let a later attempt reuse the challenge, and leave every other
-        # entry in the registry untouched
+        # Verification failed: release every reservation without touching the stored counter or
+        # consuming the challenge
+        if store is not None and store_authentication is not None:
+            store.abort_authentication(store_authentication)
         if claim is not None:
             claim.release()
         raise
 
-    if claim is not None:
-        claim.consume()
+    try:
+        if store is not None and store_authentication is not None:
+            # Re-validated against current store state: a revocation or counter replay that
+            # landed while signature verification was running fails here
+            store.commit_authentication(
+                store_authentication,
+                new_sign_count=authentication.new_sign_count,
+            )
+        if claim is not None:
+            claim.consume()
+    except BaseException:
+        if store is not None and store_authentication is not None:
+            store.abort_authentication(store_authentication)
+        if claim is not None:
+            claim.release()
+        raise
 
     return authentication
 
